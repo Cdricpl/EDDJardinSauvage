@@ -589,7 +589,7 @@ test('enfants : trois états — présent, absence justifiée, absence injustifi
   await expect(page.locator(`[data-daytot="${jour}"]`).first()).toHaveText(String(totAvant));
 });
 
-test('enfants : la fiche du mois est consultable, y compris par une employée', async ({ page }) => {
+test('enfants : la fiche de l’année est consultable, y compris par une employée', async ({ page }) => {
   await loginEmployee(page);
   await page.locator('.navbtn[data-v="children"]').click();
   await expect(page.locator('#ficheEnfant')).toBeHidden();
@@ -730,7 +730,7 @@ test('entête : le raccourci « Installer » est proposé à tous', async ({ pag
   await expect.poll(() => message).toContain('Installer');
 });
 
-test('enfants : la fiche du mois s’exporte en PDF', async ({ page }) => {
+test('enfants : la fiche de l’année s’exporte en PDF', async ({ page }) => {
   await loginEmployee(page);            // une employée doit pouvoir l'exporter
   await page.locator('.navbtn[data-v="children"]').click();
 
@@ -756,9 +756,10 @@ test('enfants : la fiche du mois s’exporte en PDF', async ({ page }) => {
 
   const r = await expect.poll(async () => (await page.evaluate(() => window.__pdf)).saved).toBeTruthy()
     .then(() => page.evaluate(() => window.__pdf));
-  expect(r.saved).toMatch(/^fiche_.+_\d{4}-\d{2}\.pdf$/);
-  // Le PDF reprend les trois blocs de la fiche affichée.
-  expect(r.tables).toHaveLength(3);
+  expect(r.saved).toMatch(/^fiche_.+_2026-2027\.pdf$/);
+  // Fiche, bilan de l'année, mois par mois (août → juillet = 12 lignes), absences.
+  expect(r.tables).toHaveLength(4);
+  expect(r.tables[2].lignes).toBe(12);
   expect(r.texts.join(' ')).toContain('Fiche de présence');
   // Et aucune erreur n'a été signalée à l'utilisatrice.
   await expect(page.locator('#toast')).not.toContainText('impossible');
@@ -1760,7 +1761,7 @@ test('exports : chaque bouton dit ce qu’il télécharge, et le fichier est nom
   await page.locator('.navbtn[data-v="children"]').click();
   await expect(page.locator('#listePdfBtn')).toContainText('PDF — Liste des enfants');
   await page.locator('[data-fiche]').first().click();
-  await expect(page.locator('#fichePdf')).toContainText('Fiche de présence, septembre 2026');
+  await expect(page.locator('#fichePdf')).toContainText('Fiche de présence 2026-2027');
   await page.locator('.navbtn[data-v="stats"]').click();
   await expect(page.locator('#statsPdfBtn')).toContainText('Statistiques 2026');
   // Plus aucun bouton anonyme « Export PDF ».
@@ -2526,4 +2527,29 @@ test('feuille : un motif posé un jour sans horaire prévu est signalé', async 
   await page.reload();
   await expect(page.locator('#sansPrevuBanner')).toContainText('1 jour(s) marqué(s)');
   await expect(page.locator('select[data-k="jour_type"][data-date="2026-09-15"]')).toHaveClass(/\berr\b/);
+});
+
+test('enfants : la fiche montre d’un coup les absences de toute l’année scolaire', async ({ page }) => {
+  await loginAdmin(page);
+  // Deux absences encodées dans deux mois différents (septembre et novembre 2026),
+  // et une en août 2027 qui appartient à l'année suivante : elle ne doit pas figurer.
+  await page.evaluate(async () => {
+    const k = (await STORE.listKids())[0];
+    await STORE.setKidAttendances([
+      { kid_id: k.id, entry_date: '2026-09-08', status: 'absent' },
+      { kid_id: k.id, entry_date: '2026-11-17', status: 'unjustified' },
+      { kid_id: k.id, entry_date: '2027-08-03', status: 'absent' },
+    ]);
+  });
+  await page.locator('.navbtn[data-v="children"]').click();
+  await page.locator('[data-fiche]').first().click();
+  const fiche = page.locator('#ficheEnfant');
+  await expect(fiche).toContainText('2026-2027');
+  await expect(fiche.locator('.abs-tag', { hasText: '08/09' })).toHaveCount(1);
+  await expect(fiche.locator('.abs-tag.nj', { hasText: '17/11' })).toHaveCount(1);
+  await expect(fiche.locator('.abs-tag', { hasText: '/08' })).toHaveCount(0);
+  // Douze mois, d'août à juillet.
+  await expect(fiche.locator('tbody tr')).toHaveCount(12);
+  await expect(fiche.locator('tbody tr').first()).toContainText(/août 2026/i);
+  await expect(fiche.locator('tbody tr').last()).toContainText(/juillet 2027/i);
 });
