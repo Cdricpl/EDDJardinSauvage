@@ -6,7 +6,7 @@
 /* Version affichée dans l'entête : permet de vérifier d'un coup d'œil que
  * l'appareil utilise bien la dernière version publiée.
  * ⚠️ À incrémenter à CHAQUE déploiement, en même temps que `CACHE` dans sw.js. */
-const APP_VERSION = 'v2026.11.25-1';
+const APP_VERSION = 'v2026.12.01-1';
 
 let STORE = null, MODE = 'demo', ME = null;
 let VIEW = 'sheet';
@@ -1976,37 +1976,29 @@ async function viewChildren() {
     });
   }
 
-  /* Fiche récapitulative d'un enfant pour le mois affiché : combien de jours
-   * présent, combien d'absences justifiées, combien d'injustifiées. Consultable
-   * par les employées aussi — c'est une lecture, jamais une modification. */
+  /* Fiche récapitulative d'un enfant sur TOUTE l'année scolaire (août → juillet) :
+   * présences, absences justifiées et injustifiées, mois par mois, et la liste
+   * de toutes les absences d'un coup. Consultable par les employé(e)s aussi —
+   * c'est une lecture, jamais une modification. */
   const fiche = document.getElementById('ficheEnfant');
-  const compterFiche = (kidId) => {
-    const c = { present: 0, absent: 0, unjustified: 0, attendus: 0 };
-    const absences = [];
-    days.forEach((day) => {
-      if (day.date < KIDS_MIN_ISO) return;
-      if (periodeJour(day.date)) return;   // stage ou fermeture : ni attendu, ni compté
-      const kk = kids.find((x) => x.id === kidId);
-      if (kk && isExpected(kk, day.dow)) c.attendus++;
-      const st = getSt(kidId, day.date);
-      if (!st) return;
-      c[st]++;
-      if (st !== 'present') absences.push({ jour: day.d, dow: day.dow, st });
-    });
-    return { c, absences };
-  };
-  app.querySelectorAll('[data-fiche]').forEach((b) => b.onclick = () => {
+  app.querySelectorAll('[data-fiche]').forEach((b) => b.onclick = async () => {
     const k = kids.find((x) => x.id === b.dataset.fiche) || {};
-    const { c, absences } = compterFiche(k.id);
-    const encodes = c.present + c.absent + c.unjustified;
+    const annee = anneeScolaireDe(CUR.y, CUR.m);
+    let bilanAn;
+    try { bilanAn = await bilanAnneeEnfant(k, annee); }
+    catch (e) { toast('Erreur : ' + e.message, 'error'); return; }
+    const { c, absences, parMois } = bilanAn;
     const ligneAbs = absences.length
-      ? absences.map((a) => `<span class="abs-tag ${a.st === 'unjustified' ? 'nj' : 'j'}">${DOW[a.dow]} ${a.jour}/${pad(CUR.m)}</span>`).join(' ')
-      : '<span class="muted">Aucune absence ce mois-ci.</span>';
+      ? absences.map((a) => `<span class="abs-tag ${a.st === 'unjustified' ? 'nj' : 'j'}">${libelleAbsence(a)}</span>`).join(' ')
+      : '<span class="muted">Aucune absence sur l\'année.</span>';
+    const lignesMois = parMois.map((pm) => `<tr><td style="text-transform:capitalize">${monthName(pm.y, pm.m)}</td>
+      <td class="pos">${pm.present || ''}</td><td style="color:var(--orange)">${pm.absent || ''}</td>
+      <td class="neg">${pm.unjustified || ''}</td></tr>`).join('');
     fiche.innerHTML = `
       <div class="row-between">
-        <h3 style="margin:0">📄 ${echapper(kidLabel(k))} — ${monthName(CUR.y, CUR.m)}</h3>
+        <h3 style="margin:0">📄 ${echapper(kidLabel(k))} — année ${libelleAnnee(annee)}</h3>
         <div style="display:flex; gap:8px">
-          <button class="small" id="fichePdf" title="Télécharge en PDF la fiche de présence de ${echapper(kidLabel(k))} pour ${monthName(CUR.y, CUR.m)}"><span class="ic ic-document" aria-hidden="true"></span> PDF — Fiche de présence, ${monthName(CUR.y, CUR.m)}</button>
+          <button class="small" id="fichePdf" title="Télécharge en PDF la fiche de présence de ${echapper(kidLabel(k))} pour l'année scolaire ${libelleAnnee(annee)}"><span class="ic ic-document" aria-hidden="true"></span> PDF — Fiche de présence ${libelleAnnee(annee)}</button>
           <button class="small gray" id="ficheClose">Fermer</button>
         </div>
       </div>
@@ -2014,13 +2006,17 @@ async function viewChildren() {
         ${echapper([k.grade, k.school].filter(Boolean).join(' · '))}${(k.days || []).length
           ? ` · jours habituels : ${(k.days || []).slice().sort().map((w) => DOW[w]).join(' ')}` : ''}</p>
       <div class="stat-grid">
-        <div class="stat"><div class="num pos">${c.present}</div><div class="lbl">Présences</div></div>
+        <div class="stat"><div class="num pos">${c.present}</div><div class="lbl">Présences à ce jour</div></div>
         <div class="stat"><div class="num" style="color:var(--orange)">${c.absent}</div><div class="lbl">Absences justifiées</div></div>
         <div class="stat"><div class="num neg">${c.unjustified}</div><div class="lbl">Absences injustifiées</div></div>
-        <div class="stat"><div class="num">${encodes}/${c.attendus || '—'}</div><div class="lbl">Jours encodés / attendus</div></div>
+        <div class="stat"><div class="num">${c.attendus || '—'}</div><div class="lbl">Jours attendus à ce jour</div></div>
       </div>
-      <p style="margin:12px 0 0"><strong class="small">Détail des absences :</strong><br>${ligneAbs}</p>
-      <p class="muted small" style="margin-top:8px">« Attendus » = jours habituels de l'enfant sur le mois affiché.</p>
+      <p style="margin:12px 0 0"><strong class="small">Toutes les absences de l'année :</strong><br>${ligneAbs}</p>
+      <div class="table-wrap" style="margin-top:12px"><table>
+        <thead><tr><th>Mois</th><th>Présences</th><th>Abs. justifiées</th><th>Abs. injustifiées</th></tr></thead>
+        <tbody>${lignesMois}</tbody></table></div>
+      <p class="muted small" style="margin-top:8px">Année scolaire du 1<sup>er</sup> août au 31 juillet.
+        Présences et jours attendus comptés jusqu'à aujourd'hui ; les absences déjà encodées pour des jours à venir sont listées aussi.</p>
       ${ME.role === 'admin' ? `<div style="margin-top:14px; border-top:1px solid var(--border); padding-top:12px">
         <button class="small red" id="ficheDel"><span class="ic ic-poubelle" aria-hidden="true"></span> Effacer définitivement cet enfant</button>
         <span class="muted small"> — sa fiche et TOUTES ses présences, sans retour possible.
@@ -2028,9 +2024,9 @@ async function viewChildren() {
       </div>` : ''}`;
     fiche.classList.remove('hidden');
     document.getElementById('ficheClose').onclick = () => fiche.classList.add('hidden');
-    // Export PDF : accessible aussi aux employées, c'est une simple lecture.
+    // Export PDF : accessible aussi aux employé(e)s, c'est une simple lecture.
     document.getElementById('fichePdf').onclick = () =>
-      exportFichePDF(k, c, absences).catch((e) => toast('Export impossible : ' + e.message, 'error'));
+      exportFichePDF(k, bilanAn).catch((e) => toast('Export impossible : ' + e.message, 'error'));
     // Effacement définitif — administration uniquement, avec double confirmation.
     const delBtn = document.getElementById('ficheDel');
     if (delBtn) delBtn.onclick = async () => {
@@ -2685,13 +2681,49 @@ async function effacerEnfant(k) {
   } catch (e) { toast('Effacement impossible : ' + e.message, 'error'); return false; }
 }
 
+/* ---------------- Bilan d'un enfant sur l'année scolaire ----------------
+ * Août → juillet, pour ne pas devoir passer la fiche mois par mois.
+ * Présences et jours attendus : comptés jusqu'à AUJOURD'HUI seulement — au-delà,
+ * ce sont des présences pré-encodées, une prévision. Les absences, elles, sont
+ * toutes listées, même à venir : une absence encodée d'avance est une vraie
+ * information (rendez-vous, voyage annoncé). Stages et fermetures : ni attendus,
+ * ni comptés, comme dans la grille. */
+async function bilanAnneeEnfant(k, annee) {
+  const debut = debutAnnee(annee) > KIDS_MIN_ISO ? debutAnnee(annee) : KIDS_MIN_ISO;
+  const fin = finAnnee(annee);
+  const [att, periodes] = await Promise.all([STORE.kidAttendanceEntre(debut, fin), STORE.listPeriodes()]);
+  const st = new Map();
+  att.filter((a) => a.kid_id === k.id).forEach((a) => st.set(a.entry_date, statutDe(a)));
+  const auj = todayISO();
+  const c = { present: 0, absent: 0, unjustified: 0, attendus: 0 };
+  const absences = [];
+  const parMois = moisAnnee(annee).map(({ y, m }) => ({ y, m, present: 0, absent: 0, unjustified: 0 }));
+  parMois.forEach((pm) => {
+    for (let d = 1; d <= daysInMonth(pm.y, pm.m); d++) {
+      const date = `${pm.y}-${pad(pm.m)}-${pad(d)}`;
+      if (date < debut || Util.periodeDu(periodes, date)) continue;
+      const dow = new Date(pm.y, pm.m - 1, d).getDay();
+      const s = st.get(date);
+      if (s && s !== 'present') {
+        c[s]++; pm[s]++;
+        absences.push({ date, jour: d, m: pm.m, dow, st: s });
+      }
+      if (date > auj) continue;
+      if (Array.isArray(k.days) && k.days.includes(dow)) c.attendus++;
+      if (s === 'present') { c.present++; pm.present++; }
+    }
+  });
+  return { c, absences, parMois, annee };
+}
+const libelleAbsence = (a) => `${DOW[a.dow]} ${pad(a.jour)}/${pad(a.m)}`;
+
 /* ---------------- Export PDF de la fiche d'un enfant ---------------- */
-// Reprend exactement ce que la fiche affiche à l'écran : le bilan du mois et
-// le détail des absences. Utile pour un dossier ou un entretien avec la famille.
-async function exportFichePDF(k, c, absences) {
+// Reprend ce que la fiche affiche à l'écran : le bilan de l'année scolaire
+// (août → juillet), mois par mois, et le détail de toutes les absences.
+async function exportFichePDF(k, bilanAn) {
+  const { c, absences, parMois, annee } = bilanAn;
   const titre = `Fiche de présence — ${kidLabel(k)}`;
-  const sousTitre = monthName(CUR.y, CUR.m);
-  const encodes = c.present + c.absent + c.unjustified;
+  const sousTitre = `Année scolaire ${libelleAnnee(annee)} (août → juillet)`;
   const infos = [
     ['Année scolaire suivie', k.grade || '—'],
     ['Implantation', k.school || '—'],
@@ -2700,16 +2732,15 @@ async function exportFichePDF(k, c, absences) {
       ? (k.days || []).slice().sort().map((w) => DOW[w]).join(' ') : '—'],
   ];
   const bilan = [
-    ['Présences', String(c.present)],
+    ["Présences (à ce jour)", String(c.present)],
+    ["Jours attendus (jours habituels, à ce jour)", String(c.attendus)],
     ['Absences justifiées', String(c.absent)],
     ['Absences injustifiées', String(c.unjustified)],
-    ['Jours encodés', String(encodes)],
-    ['Jours attendus (jours habituels)', String(c.attendus)],
   ];
+  const mois = parMois.map((pm) => [monthName(pm.y, pm.m), String(pm.present), String(pm.absent), String(pm.unjustified)]);
   const detail = absences.length
-    ? absences.map((a) => [`${DOW[a.dow]} ${a.jour}/${pad(CUR.m)}`,
-        a.st === 'unjustified' ? 'Absence injustifiée' : 'Absence justifiée'])
-    : [['—', 'Aucune absence ce mois-ci']];
+    ? absences.map((a) => [libelleAbsence(a), a.st === 'unjustified' ? 'Absence injustifiée' : 'Absence justifiée'])
+    : [['—', 'Aucune absence sur l\'année']];
 
   if (!(await assurerPdf())) {           // repli impression, comme les autres exports
     const w = feuilleImpression();
@@ -2717,7 +2748,9 @@ async function exportFichePDF(k, c, absences) {
       + l.map((r) => '<tr>' + r.map((c2) => `<td>${echapper(c2)}</td>`).join('') + '</tr>').join('') + '</table>';
     w.document.write(`<img src="assets/logo.svg" style="height:60px">
       <h2>${echapper(titre)} — ${echapper(sousTitre)}</h2>
-      ${tab('Fiche', infos)}${tab('Bilan du mois', bilan)}${tab('Détail des absences', detail)}
+      ${tab('Fiche', infos)}${tab("Bilan de l'année", bilan)}
+      ${tab('Mois par mois', [['Mois', 'Présences', 'Abs. justifiées', 'Abs. injustifiées']].concat(mois))}
+      ${tab('Détail des absences', detail)}
 `);
     w.imprimer(); return;
   }
@@ -2730,9 +2763,10 @@ async function exportFichePDF(k, c, absences) {
     y = doc.lastAutoTable.finalY + 8;
   };
   bloc(["Fiche de l'enfant", ''], infos);
-  bloc(['Bilan du mois', 'Nombre'], bilan);
+  bloc(["Bilan de l'année", 'Nombre'], bilan);
+  bloc(['Mois', 'Présences', 'Abs. justifiées', 'Abs. injustifiées'], mois);
   bloc(['Détail des absences', 'Motif'], detail);
-  enregistrerPdf(doc, `fiche_${(kidLabel(k) || 'enfant').replace(/[^\w-]+/g, '-')}_${CUR.y}-${pad(CUR.m)}.pdf`);
+  enregistrerPdf(doc, `fiche_${(kidLabel(k) || 'enfant').replace(/[^\w-]+/g, '-')}_${libelleAnnee(annee)}.pdf`);
 }
 
 /* ---------------- Export PDF : liste des enfants et jours habituels ----------------
