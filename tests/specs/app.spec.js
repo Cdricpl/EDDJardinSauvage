@@ -2553,3 +2553,34 @@ test('enfants : la fiche montre d’un coup les absences de toute l’année sco
   await expect(fiche.locator('tbody tr').first()).toContainText(/août 2026/i);
   await expect(fiche.locator('tbody tr').last()).toContainText(/juillet 2027/i);
 });
+
+/* Le motif d'écart est tapé par l'employé(e), puis relu par l'administration.
+ * Deux sorties le reprenaient sans le neutraliser. */
+test('sécurité : un motif piégé ne s’exécute pas dans l’impression de secours', async ({ page }) => {
+  await loginAdmin(page);
+  const row = await firstWorkedRow(page);
+  const piege = '<img src=x onerror="window.top.__pirate=1">';
+  await row.locator('[data-k="justification"]').fill(piege);
+  await row.locator('[data-k="justification"]').press('Tab');
+  // jsPDF indisponible : l'application bascule sur l'impression de secours.
+  await page.route(/js\/vendor\/jspdf/, (r) => r.abort());
+  await page.locator('#pdfBtn').click();
+  const cadre = page.frameLocator('iframe[aria-hidden="true"]').last();
+  await expect(cadre.locator('h2')).toContainText('Prestations');
+  await expect(cadre.locator('td', { hasText: piege })).toHaveCount(1);   // affiché en texte
+  await expect(cadre.locator('img[src="x"]')).toHaveCount(0);            // jamais interprété
+  expect(await page.evaluate(() => window.__pirate)).toBeUndefined();
+});
+
+test('sécurité : le CSV neutralise une formule tapée dans le motif', async ({ page }) => {
+  await loginAdmin(page);
+  const row = await firstWorkedRow(page);
+  await row.locator('[data-k="justification"]').fill('=HYPERLINK("http://exemple.test","clic")');
+  await row.locator('[data-k="justification"]').press('Tab');
+  await page.locator('.navbtn[data-v="employees"]').click();
+  const dl = page.waitForEvent('download');
+  await page.locator('#expCsvPresta').click();
+  let csv = ''; for await (const c of await (await dl).createReadStream()) csv += c;
+  expect(csv).toContain(`"'=HYPERLINK(""http://exemple.test"",""clic"")"`);
+  expect(csv).not.toMatch(/;"?=HYPERLINK/);
+});

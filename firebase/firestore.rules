@@ -12,8 +12,8 @@ rules_version = '2';
 //     les noms, dates de naissance et ecoles des enfants.
 //   - les PRESTATIONS ne sont lisibles que par leur employee ou par l'admin
 //   - une employee n'ecrit que SES jours, et seulement si le mois est ouvert
-//   - les ENFANTS sont visibles et ajoutables par l'equipe ; renommage et
-//     retrait sont reserves a l'admin
+//   - les ENFANTS sont visibles par l'equipe ; ajout, renommage et retrait
+//     sont reserves a l'admin
 //   - personne ne peut s'auto-promouvoir administrateur
 //   - aucune prestation avant aout 2026
 //   - la memoire du pre-encodage suit les memes droits que les presences
@@ -78,8 +78,12 @@ service cloud.firestore {
     match /day_entries/{id} {
       allow read: if isAdmin()
                   || (membre() && resource.data.employee_id == request.auth.uid);
+      // L'identifiant du document est lie a son proprietaire : {uid}_{date}.
+      // Sans ce lien, une employee pouvait ecrire sur la journee d'une collegue
+      // (meme date, son propre employee_id) et la faire disparaitre de sa feuille.
       allow write: if isAdmin()
                    || (isActive()
+                       && id == request.auth.uid + '_' + request.resource.data.entry_date
                        && request.resource.data.employee_id == request.auth.uid
                        && validDate(request.resource.data.entry_date)
                        && monthOpen(request.auth.uid, request.resource.data.entry_date));
@@ -91,11 +95,13 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // ---- ENFANTS : l'equipe voit et ajoute ; l'admin seul renomme ou retire ----
+    // ---- ENFANTS : l'equipe voit ; l'admin seul ajoute, renomme ou retire ----
+    // L'ajout etait ouvert a toute employee active alors que l'application le
+    // reserve a l'administration : un enfant fictif aurait gonfle les presences
+    // declarees a l'ONE et les criteres d'agrement.
     match /kids/{id} {
-      allow read:   if membre();
-      allow create: if isActive();
-      allow update, delete: if isAdmin();
+      allow read:  if membre();
+      allow write: if isAdmin();
     }
 
     // ---- PRESENCES : encodage quotidien par l'equipe ----

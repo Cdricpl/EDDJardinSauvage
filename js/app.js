@@ -6,7 +6,7 @@
 /* Version affichée dans l'entête : permet de vérifier d'un coup d'œil que
  * l'appareil utilise bien la dernière version publiée.
  * ⚠️ À incrémenter à CHAQUE déploiement, en même temps que `CACHE` dans sw.js. */
-const APP_VERSION = 'v2026.12.01-1';
+const APP_VERSION = 'v2026.12.02-1';
 
 let STORE = null, MODE = 'demo', ME = null;
 let VIEW = 'sheet';
@@ -363,7 +363,12 @@ function downloadFile(filename, content, type) {
 // Transforme un tableau de lignes (tableaux) en CSV (séparateur « ; » pour Excel FR).
 function toCSV(rows) {
   const esc = (v) => {
-    const s = v == null ? '' : String(v);
+    let s = v == null ? '' : String(v);
+    /* Une cellule qui commence par = ou @ (ou + / - suivi d'autre chose qu'une
+     * durée comme « -3h15 ») est exécutée comme une FORMULE par Excel. Le motif d'écart
+     * est tapé par l'employé(e) et le CSV ouvert par l'administration : on
+     * neutralise par une apostrophe, que le tableur n'affiche pas. */
+    if (/^[=@\t\r]/.test(s) || /^[+-](?![\d\s:h]*$)/.test(s)) s = "'" + s;
     return /[";\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   };
   return '﻿' + rows.map((r) => r.map(esc).join(';')).join('\r\n'); // BOM = accents OK dans Excel
@@ -1414,7 +1419,7 @@ function wireTemplateCard(empId, month) {
       }
     }
     try { await STORE.setTemplate(empId, slots); PREFILLED_SHEETS.clear(); toast('Horaire type enregistré'); render(); }
-    catch (e) { document.getElementById('tplMsg').innerHTML = `<div class="msg error">${e.message}</div>`; }
+    catch (e) { document.getElementById('tplMsg').innerHTML = `<div class="msg error">${echapper(e.message)}</div>`; }
   };
 
   const apply = document.getElementById('tplApply');
@@ -1912,7 +1917,7 @@ async function viewChildren() {
           document.getElementById('kSchool').value, document.getElementById('kBirth').value, readDays(),
           document.getElementById('kGrade').value);
         PREFILLED_KIDS.clear(); toast('Enfant ajouté'); render();
-      } catch (e) { msg.innerHTML = `<div class="msg error">${e.message}</div>`; }
+      } catch (e) { msg.innerHTML = `<div class="msg error">${echapper(e.message)}</div>`; }
     };
     // Modifier un enfant : ouvre le formulaire pré-rempli (nom, école, naissance, jours).
     const editCard = document.getElementById('editKidCard');
@@ -1949,7 +1954,7 @@ async function viewChildren() {
         if (avant !== info.days.slice().sort().join(',')) await STORE.clearKidPrefill(id);
         PREFILLED_KIDS.clear(); toast('Fiche enfant modifiée'); render();
       }
-      catch (e) { document.getElementById('eMsg').innerHTML = `<div class="msg error">${e.message}</div>`; }
+      catch (e) { document.getElementById('eMsg').innerHTML = `<div class="msg error">${echapper(e.message)}</div>`; }
     };
     // Retirer un enfant (archivage : données conservées).
     app.querySelectorAll('[data-arch]').forEach((b) => b.onclick = async () => {
@@ -2312,7 +2317,7 @@ async function viewBenevoles() {
         await STORE.addBenevole(document.getElementById('bFirst').value, document.getElementById('bLast').value,
           document.getElementById('bEmail').value, document.getElementById('bPhone').value, readDays('input.bd:checked'));
         PREFILLED_BENEVOLES.clear(); toast('Bénévole ajouté(e)'); render();
-      } catch (e) { msg.innerHTML = `<div class="msg error">${e.message}</div>`; }
+      } catch (e) { msg.innerHTML = `<div class="msg error">${echapper(e.message)}</div>`; }
     };
     const editCard = document.getElementById('editBenCard');
     app.querySelectorAll('[data-editben]').forEach((btn) => btn.onclick = () => {
@@ -2344,7 +2349,7 @@ async function viewBenevoles() {
         if (avant !== info.days.slice().sort().join(',')) await STORE.clearBenevolePrefill(id);
         PREFILLED_BENEVOLES.clear(); toast('Fiche bénévole modifiée'); render();
       }
-      catch (e) { document.getElementById('ebMsg').innerHTML = `<div class="msg error">${e.message}</div>`; }
+      catch (e) { document.getElementById('ebMsg').innerHTML = `<div class="msg error">${echapper(e.message)}</div>`; }
     };
     app.querySelectorAll('[data-archben]').forEach((btn) => btn.onclick = async () => {
       if (!confirm('Retirer ce bénévole de la liste ? (ses présences passées restent comptées)')) return;
@@ -2965,7 +2970,7 @@ async function exportStatsPDF(stats, chartMonthly) {
     const tableau = (entetes, lignes) =>
       `<table border=1 cellpadding=5 style="border-collapse:collapse">
         <tr>${entetes.map((h) => `<th>${h}</th>`).join('')}</tr>
-        ${lignes.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}
+        ${lignes.map((r) => `<tr>${r.map((c) => `<td>${echapper(c)}</td>`).join('')}</tr>`).join('')}
       </table>`;
     w.document.write(`<img src="assets/logo.svg" style="height:60px">
       <h2>${titre} — ${sousTitre}</h2>
@@ -3384,7 +3389,7 @@ async function viewEmployees() {
       const cree = await STORE.addProfile({ full_name, email, password, role: 'employee' }); // rôle toujours employée
       if (debut) await STORE.setContrat(cree.id, debut, '');   // compte neuf : aucun jour à supprimer
       toast('Employé(e) ajouté(e)'); render();
-    } catch (e) { msg.innerHTML = `<div class="msg error">${e.message}</div>`; }
+    } catch (e) { msg.innerHTML = `<div class="msg error">${echapper(e.message)}</div>`; }
   };
   app.querySelectorAll('[data-name]').forEach((b) => b.onclick = async () => {
     const p = profs.find((x) => x.id === b.dataset.name) || {};
@@ -3624,7 +3629,7 @@ async function exportRecapPDF(data) {
     const w = feuilleImpression();
     w.document.write(`<img src="assets/logo.svg" style="height:60px"><h2>${title} — ${sub}</h2>
       <table border=1 cellpadding=5 style="border-collapse:collapse"><tr><th>Employé(e)</th><th>Prévu</th><th>Presté</th><th>Écart</th><th>Reporté</th><th>Cumulé</th><th>Statut</th></tr>
-      ${body.map((r) => '<tr>' + r.map((c) => `<td>${c}</td>`).join('') + '</tr>').join('')}</table>
+      ${body.map((r) => '<tr>' + r.map((c) => `<td>${echapper(c)}</td>`).join('') + '</tr>').join('')}</table>
 `);
     w.imprimer(); return;
   }
@@ -3663,9 +3668,9 @@ async function exportSheetPDF(empId) {
 
   if (!(await assurerPdf())) { // repli impression
     const w = feuilleImpression();
-    w.document.write(`<img src="assets/logo.svg" style="height:60px"><h2>Prestations — ${prof.full_name} — ${monthName(CUR.y, CUR.m)}</h2>
+    w.document.write(`<img src="assets/logo.svg" style="height:60px"><h2>Prestations — ${echapper(prof.full_name)} — ${monthName(CUR.y, CUR.m)}</h2>
       <table border=1 cellpadding=5 style="border-collapse:collapse"><tr><th>Date</th><th>Prévu début</th><th>Prévu fin</th><th>Réel début</th><th>Réel fin</th><th>Midi</th><th>Presté</th><th>Écart</th><th>Justif.</th></tr>
-      ${body.map((r) => '<tr>' + r.map((c) => `<td>${c}</td>`).join('') + '</tr>').join('')}</table>
+      ${body.map((r) => '<tr>' + r.map((c) => `<td>${echapper(c)}</td>`).join('') + '</tr>').join('')}</table>
       <p><b>Total presté:</b> ${fmtHM(sum.worked)} — <b>Solde cumulé:</b> ${fmtHM(sum.closing)}</p>
 `);
     w.imprimer(); return;
