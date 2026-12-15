@@ -364,6 +364,11 @@ test('enfants : rien n’est encodable avant le premier jour d’accueil', async
   await loginAdmin(page);
   await page.locator('.navbtn[data-v="children"]').click();
   await expect(page.locator('table.attend')).toBeVisible();
+  // On se place en août 2026, quel que soit le jour où le test tourne : il
+  // supposait autrefois être exécuté en août, et échouait dès septembre.
+  const prev = page.locator('#prevM');
+  for (let i = 0; i < 24 && !(await prev.isDisabled()); i++) await prev.click();
+  await expect(page.locator('.toolbar strong')).toHaveText(/août 2026/i);
 
   // Août 2026 : aucun accueil du 1er au 23 inclus. Ces cases sont neutralisées
   // (ce ne sont pas des boutons), donc rien ne peut y être coché ni pré-encodé.
@@ -830,4 +835,42 @@ test('restauration Firebase : le solde de départ revient, mais jamais les droit
   const enfant = ecrites.find((e) => e.col === 'kids').data;
   expect(enfant.grade).toBe('5e');
   expect(enfant.days).toEqual([1, 2]);
+});
+
+test('sécurité : un compte archivé ne peut plus se connecter', async ({ page }) => {
+  await page.goto('/index.html');
+  await expect(page.locator('#loginBtn')).toBeVisible();
+  await page.evaluate(() => {
+    const db = JSON.parse(localStorage.getItem('ecole_db'));
+    db.profiles.find((p) => p.email === 'flora@ecole.be').active = false;
+    localStorage.setItem('ecole_db', JSON.stringify(db));
+  });
+  await page.locator('#email').fill('flora@ecole.be');
+  await page.locator('#pwd').fill('flora123');
+  await page.locator('#loginBtn').click();
+  await expect(page.locator('#loginMsg')).toContainText("n'est pas actif");
+  await expect(page.locator('#appShell')).toBeHidden();
+});
+
+test('sécurité : un nom d’enfant piégé s’affiche comme du texte, sans exécuter de code', async ({ page }) => {
+  await page.goto('/index.html');
+  await expect(page.locator('#loginBtn')).toBeVisible();
+  // Fiche piégée telle qu'une sauvegarde trafiquée pourrait l'introduire.
+  await page.evaluate(() => {
+    const db = JSON.parse(localStorage.getItem('ecole_db'));
+    db.kids.push({ id: 'x" onmouseover="window.__pwn=1', first_name: '<img src=x onerror="window.__pwn=1">',
+      last_name: 'PIEGE', school: '"><img src=x onerror="window.__pwn=1">', grade: '<b>5e</b>', days: [], active: true });
+    localStorage.setItem('ecole_db', JSON.stringify(db));
+  });
+  await page.locator('#loginBtn').click();
+  await expect(page.locator('#appShell')).toBeVisible();
+  await page.locator('.navbtn[data-v="children"]').click();
+  const nom = page.locator('button.kidnom', { hasText: 'PIEGE' });
+  await expect(nom).toContainText('<img src=x');            // affiché littéralement
+  await nom.click();                                          // fiche du mois
+  await expect(page.locator('#ficheEnfant h3')).toContainText('<img');
+  await page.locator('[data-editkid]').last().click();         // formulaire (options école / année)
+  await page.locator('table.attend tbody tr').last().locator('button.presbtn').first().hover();
+  expect(await page.evaluate(() => window.__pwn)).toBeUndefined();
+  expect(await page.locator('img[src="x"]').count()).toBe(0);
 });

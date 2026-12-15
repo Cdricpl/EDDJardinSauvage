@@ -3,16 +3,20 @@ rules_version = '2';
 // ============================================================================
 // Regles de securite Firestore - EDD Jardin Sauvage
 // ----------------------------------------------------------------------------
-// Equivalent des regles RLS utilisees cote Supabase :
+//   - TOUTE lecture exige un profil ACTIF : un compte connecte ne suffit pas.
+//     (L'inscription Firebase est forcement ouverte - l'application cree les
+//     comptes depuis le navigateur - donc n'importe qui peut obtenir un compte.)
+//   - un compte qui cree lui-meme son profil le cree INACTIF : il attend qu'un
+//     administrateur le reactive (onglet Utilisateurs). Personne ne peut
+//     s'auto-promouvoir administrateur ni s'auto-activer.
 //   - les PRESTATIONS ne sont lisibles que par leur employee ou par l'admin
-//   - une employee n'ecrit que SES jours, et seulement si le mois est ouvert
-//   - les ENFANTS sont visibles et ajoutables par l'equipe ; renommage et
-//     retrait sont reserves a l'admin
-//   - personne ne peut s'auto-promouvoir administrateur
+//   - une employee n'ecrit que SES jours, seulement si le mois est ouvert, et
+//     jamais l'horaire PREVU (fixe par l'admin)
+//   - les fiches ENFANTS sont gerees par l'admin ; l'equipe encode les presences
 //   - aucune prestation avant aout 2026
-//   - la memoire du pre-encodage suit les memes droits que les presences
 //
 // A coller dans : console Firebase > Firestore Database > Regles > Publier.
+// Testees dans l'emulateur Firestore (scenarios d'attaque et cas normaux).
 // NB : commentaires volontairement sans accents (l'analyseur de regles
 // Firebase echoue sur certains caracteres non-ASCII).
 // ============================================================================
@@ -22,8 +26,8 @@ service cloud.firestore {
 
     function signedIn()  { return request.auth != null; }
     function myProfile() { return get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data; }
-    function isAdmin()   { return signedIn() && myProfile().role == 'admin'; }
     function isActive()  { return signedIn() && myProfile().active == true; }
+    function isAdmin()   { return isActive() && myProfile().role == 'admin'; }
 
     // "AAAA-MM-JJ" -> "AAAA-MM" (identifiant du document mois)
     function ym(d) { return d.split('-')[0] + '-' + d.split('-')[1]; }
@@ -37,52 +41,71 @@ service cloud.firestore {
     // Regle metier : le systeme demarre en aout 2026.
     function validDate(d) { return d is string && d.size() == 10 && d >= '2026-08-01'; }
 
-    // ---- PROFILS : lisibles par les comptes connectes ; ecriture admin ----
+    // ---- PROFILS ----
     match /profiles/{uid} {
-      allow read:  if signedIn();
-      allow write: if isAdmin();
-      // Exception : un compte cree dans la console Firebase peut initialiser SON
-      // profil, uniquement en 'employee'. Le passage en admin se fait dans la
-      // console Firebase : personne ne peut donc s'auto-promouvoir.
-      allow create: if signedIn() && uid == request.auth.uid
-                    && request.resource.data.role == 'employee'
-                    && request.resource.data.active == true;
+      // Son propre profil reste lisible (l'application doit pouvoir constater
+      // qu'il est inactif) ; ceux des collegues exigent un compte actif.
+      allow read: if isActive() || (signedIn() && uid == request.auth.uid);
+      // Un compte cree dans la console Firebase initialise SON profil, mais
+      // INACTIF et en 'employee' : un administrateur doit le reactiver.
+      allow create: if isAdmin()
+                    || (signedIn() && uid == request.auth.uid
+                        && request.resource.data.role == 'employee'
+                        && request.resource.data.active == false);
+      allow update, delete: if isAdmin();
     }
 
-    // ---- MOIS : lecture pour tous ; seul l'admin valide ou rouvre ----
+    // ---- MOIS : lecture pour l'equipe ; seul l'admin valide ou rouvre ----
     match /months/{id} {
-      allow read:  if signedIn();
+      allow read:  if isActive();
       allow write: if isAdmin();
     }
 
     // ---- PRESTATIONS : confidentialite RH ----
+    // L'identifiant du document est impose ({employee}_{date}) et l'horaire
+    // PREVU n'est modifiable que par l'admin : une employee ne peut ni ecraser
+    // la prestation d'une collegue, ni raccourcir son propre horaire prevu.
+    function plannedKeys() { return ['planned_start', 'planned_end', 'planned_minutes']; }
+    function ownEntry(id) {
+      return isActive()
+        && request.resource.data.employee_id == request.auth.uid
+        && id == request.auth.uid + '_' + request.resource.data.entry_date
+        && validDate(request.resource.data.entry_date)
+        && monthOpen(request.auth.uid, request.resource.data.entry_date);
+    }
     match /day_entries/{id} {
       allow read: if isAdmin()
-                  || (signedIn() && resource.data.employee_id == request.auth.uid);
-      allow write: if isAdmin()
-                   || (isActive()
-                       && request.resource.data.employee_id == request.auth.uid
-                       && validDate(request.resource.data.entry_date)
-                       && monthOpen(request.auth.uid, request.resource.data.entry_date));
+                  || (isActive() && resource.data.employee_id == request.auth.uid);
+      allow create: if isAdmin()
+                    || (ownEntry(id) && !request.resource.data.keys().hasAny(plannedKeys()));
+      allow update: if isAdmin()
+                    || (ownEntry(id)
+                        && resource.data.employee_id == request.auth.uid
+                        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(plannedKeys()));
+      allow delete: if isAdmin();
     }
 
-    // ---- HORAIRE TYPE : lecture pour tous ; ecriture admin ----
+    // ---- HORAIRE TYPE : lecture pour l'equipe ; ecriture admin ----
     match /schedule_templates/{empId} {
-      allow read:  if signedIn();
+      allow read:  if isActive();
       allow write: if isAdmin();
     }
 
-    // ---- ENFANTS : l'equipe voit et ajoute ; l'admin seul renomme ou retire ----
+    // ---- ENFANTS : l'equipe consulte ; l'admin seul cree, modifie ou retire ----
     match /kids/{id} {
-      allow read:   if signedIn();
-      allow create: if isActive();
-      allow update, delete: if isAdmin();
+      allow read:  if isActive();
+      allow write: if isAdmin();
     }
 
     // ---- PRESENCES : encodage quotidien par l'equipe ----
+    // Identifiant impose ({enfant}_{date}) et statut limite aux trois valeurs
+    // connues : rien d'autre ne peut etre glisse dans ces documents.
     match /kid_attendance/{id} {
-      allow read:  if signedIn();
-      allow write: if isActive();
+      allow read:  if isActive();
+      allow create, update: if isActive()
+                    && id == request.resource.data.kid_id + '_' + request.resource.data.entry_date
+                    && request.resource.data.status in ['present', 'absent', 'unjustified'];
+      allow delete: if isActive();   // 3e etat du cycle : case effacee
     }
 
     // ---- MEMOIRE DU PRE-ENCODAGE : quels mois ont deja ete pre-encodes ----
@@ -90,16 +113,15 @@ service cloud.firestore {
     // remise a "present" au chargement suivant. Ecrit par l'equipe, comme les
     // presences : c'est le meme geste d'encodage.
     match /kid_prefill/{id} {
-      allow read:  if signedIn();
+      allow read:  if isActive();
       allow write: if isActive();
     }
 
     // ---- REGLAGES PARTAGES : annee scolaire en cours ----
     // Lisible par toute l'equipe (elle determine ce qui est modifiable),
-    // modifiable par la seule administration : ouvrir une nouvelle annee
-    // scolaire fige l'annee precedente pour les employees.
+    // modifiable par la seule administration.
     match /settings/{id} {
-      allow read:  if signedIn();
+      allow read:  if isActive();
       allow write: if isAdmin();
     }
 

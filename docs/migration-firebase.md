@@ -39,7 +39,10 @@ quelques centaines).
 
 Ces règles reproduisent le cloisonnement mis en place côté Supabase : une employée
 ne voit **que ses propres prestations**, ne peut pas se promouvoir administratrice, et
-seule l'admin peut renommer/retirer un enfant.
+seule l'admin peut créer/renommer/retirer un enfant. **Toute lecture exige un profil
+actif** : un compte qui se crée lui-même un profil le crée *inactif*, en attente
+d'activation par l'administration. Les règles sont testées dans l'émulateur
+(`firebase/tests`, lancé aussi par la CI).
 
 ## 5. Récupérer la configuration
 
@@ -79,18 +82,22 @@ MÊME email qu'avant** (c'est l'email qui permet de rattacher les prestations ex
 ## 7. Vous nommer administrateur (une seule fois)
 
 1. Ouvrez l'application et **connectez‑vous avec votre compte admin** → un profil est créé
-   automatiquement (en « employée » par défaut, c'est normal).
+   automatiquement (en « employée » **inactive** par défaut, c'est normal : l'application
+   vous dit que le compte n'est pas actif).
 2. Retournez dans **Firestore Database → Données → collection `profiles`** → ouvrez le
    document qui porte **votre** email.
-3. Modifiez le champ **`role`** : remplacez `employee` par **`admin`** → **Mettre à jour**.
+3. Modifiez le champ **`role`** : remplacez `employee` par **`admin`**, et le champ
+   **`active`** : remplacez `false` par **`true`** → **Mettre à jour**.
 4. Rechargez l'application : vous avez les onglets d'administration.
 
 *(C'est l'équivalent exact du `update profiles set role='admin'` fait sur Supabase.)*
 
 ## 8. Restaurer vos données
 
-1. Demandez aux employées de **se connecter une fois** (cela crée leur profil et permet
-   de rattacher leurs prestations). Sinon la restauration vous préviendra qu'il manque des comptes.
+1. Demandez aux employées de **se connecter une fois** (cela crée leur profil, inactif,
+   et permet de rattacher leurs prestations), puis **réactivez-les** (↩️) dans l'onglet
+   👥 Utilisateurs. Sinon la restauration vous préviendra qu'il manque des comptes.
+   *(Les comptes créés depuis l'onglet Utilisateurs, eux, sont actifs d'emblée.)*
 2. Connecté en admin : onglet **👥 Utilisateurs** → carte **🗄️ Données** → section
    **Restauration** → choisissez le fichier `edd-sauvegarde_….json` de l'étape 0 → **⬆️ Restaurer**.
 

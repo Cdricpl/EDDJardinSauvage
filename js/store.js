@@ -541,12 +541,14 @@ class FirebaseStore {
     if (!user) return null;
     const snap = await this.db.collection('profiles').doc(user.uid).get();
     if (!snap.exists) {
-      // Compte créé directement dans la console Firebase : on initialise son profil.
-      // TOUJOURS en 'employee' — le passage en admin se fait dans la console
-      // (les règles Firestore interdisent de s'auto-promouvoir).
+      // Compte créé hors de l'application (console Firebase, ou inscription
+      // directe : la clé publique le permet à n'importe qui). On initialise son
+      // profil TOUJOURS en 'employee' et INACTIF : un administrateur doit le
+      // réactiver dans l'onglet Utilisateurs. Les règles Firestore imposent
+      // les deux ; sans cela, n'importe quel inconnu accédait aux données.
       const prof = {
         full_name: user.displayName || user.email, email: user.email,
-        role: 'employee', active: true,
+        role: 'employee', active: false,
         created_at: new Date().toISOString(),
       };
       await this.db.collection('profiles').doc(user.uid).set(prof);
@@ -709,11 +711,17 @@ class FirebaseStore {
   }
   async upsertEntry(entry) {
     const data = { ...entry, updated_at: new Date().toISOString() };
-    await this.db.collection('day_entries').doc(this._entryId(entry.employee_id, entry.entry_date))
-      .set(data, { merge: true });
-    // Relit la version fusionnee pour renvoyer l'etat complet.
-    const s = await this.db.collection('day_entries').doc(this._entryId(entry.employee_id, entry.entry_date)).get();
-    const saved = { id: s.id, ...s.data() };
+    const ref = this.db.collection('day_entries').doc(this._entryId(entry.employee_id, entry.entry_date));
+    await ref.set(data, { merge: true });
+    /* Etat complet apres fusion. On le reconstitue depuis le cache (qui contient
+     * deja la fiche du jour quand la feuille est affichee) au lieu de relire le
+     * document : chaque saisie coutait DEUX allers-retours reseau, elle n'en
+     * coute plus qu'un. Relecture seulement si le cache ne connait pas le jour. */
+    const list = this._entriesCache[entry.employee_id];
+    const connu = list && list.find((e) => e.entry_date === entry.entry_date);
+    let saved;
+    if (connu || list) saved = { id: ref.id, ...(connu || {}), ...data };
+    else { const s = await ref.get(); saved = { id: s.id, ...s.data() }; }
     this._mergeCache(saved);
     this._oublier('prestationsPeriode:');
     return saved;
@@ -994,8 +1002,13 @@ class FirebaseStore {
       if (!user) return;                                  // déconnectée : rien à écouter
       const prof = await this.getCurrentUser().catch(() => null);
       const estAdmin = !!(prof && prof.role === 'admin');
-      const y = new Date().getFullYear();
-      const anneeEnCours = (col) => col.where('entry_date', '>=', `${y}-01-01`).where('entry_date', '<=', `${y}-12-31`);
+      /* Annee SCOLAIRE en cours (1er aout -> 31 juillet), comme le reste de
+       * l'application. Bornee a l'annee civile, l'ecoute s'arretait au
+       * 1er janvier : de janvier a juillet, les modifications d'aout a decembre
+       * (meme annee scolaire) n'arrivaient plus en direct. */
+      const now = new Date();
+      const a = now.getMonth() + 1 >= 8 ? now.getFullYear() : now.getFullYear() - 1;
+      const anneeEnCours = (col) => col.where('entry_date', '>=', `${a}-08-01`).where('entry_date', '<=', `${a + 1}-07-31`);
       const BORNE = {
         day_entries: (col) => (estAdmin ? anneeEnCours(col) : col.where('employee_id', '==', user.uid)),
         kid_attendance: anneeEnCours,

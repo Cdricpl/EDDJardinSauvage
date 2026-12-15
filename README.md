@@ -101,6 +101,7 @@ les **règles Firestore**, pas par le secret.
 ├── firebase/
 │   └── firestore.rules   # Règles de sécurité Firestore (cloisonnement des données)
 ├── tests/                # Tests end-to-end Playwright (mode démo)
+├── firebase/tests/       # Tests des règles Firestore (émulateur)
 ├── docs/
 │   ├── ARCHITECTURE.md       # Architecture + écrans
 │   └── migration-firebase.md # Mise en place d'un projet Firebase
@@ -143,6 +144,11 @@ automatiquement sur l'accueil, dans l'entête et dans les PDF.
   modifier ses horaires imposés ni un mois validé ; **ne voit pas** les prestations d'une
   collègue (cloisonnement Firestore).
 - Une employée **archivée** ne peut plus se connecter ; ses données restent consultables.
+- Un compte créé **hors de l'application** (console Firebase, ou inscription directe — la
+  clé publique le permet à n'importe qui) obtient un profil **inactif** : il ne voit rien
+  tant qu'un administrateur ne l'a pas réactivé (↩️ dans l'onglet Utilisateurs).
+- ⚠️ Les règles de [`firebase/firestore.rules`](firebase/firestore.rules) doivent être
+  **publiées à la main** dans la console Firebase après chaque modification.
 
 En mode Firebase, ces règles sont **imposées côté serveur** (règles Firestore) et pas seulement par
 l'interface — elles ne peuvent donc pas être contournées.
@@ -163,7 +169,17 @@ npx playwright install chromium   # première fois seulement
 npm test
 ```
 
-Ils tournent aussi automatiquement en **intégration continue** (GitHub Actions,
+Les **règles de sécurité Firestore** ont leurs propres tests, dans l'émulateur local
+(aucun accès au vrai projet ; Java 21+ requis) : 31 scénarios, attaques comprises
+(inconnu qui s'inscrit, employée qui écrase la prestation d'une collègue, etc.).
+
+```bash
+cd firebase/tests
+npm install
+npm test
+```
+
+Les deux suites tournent automatiquement en **intégration continue** (GitHub Actions,
 `.github/workflows/ci.yml`) à chaque *push* et *pull request*.
 
 ## 🧭 Détails techniques

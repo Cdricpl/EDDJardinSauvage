@@ -6,7 +6,7 @@
 /* Version affichée dans l'entête : permet de vérifier d'un coup d'œil que
  * l'appareil utilise bien la dernière version publiée.
  * ⚠️ À incrémenter à CHAQUE déploiement, en même temps que `CACHE` dans sw.js. */
-const APP_VERSION = 'v2026.08.21-12';
+const APP_VERSION = 'v2026.12.15-1';
 
 let STORE = null, MODE = 'demo', ME = null;
 let VIEW = 'sheet';
@@ -140,14 +140,14 @@ const GRADES = ['M1', 'M2', 'M3', '1re', '2e', '3e', '4e', '5e', '6e'];
 function gradeOptions(value) {
   const opts = ['<option value="">— non précisée —</option>']
     .concat(GRADES.map((g) => `<option value="${g}"${g === value ? ' selected' : ''}>${g}</option>`));
-  if (value && !GRADES.includes(value)) opts.push(`<option value="${value}" selected>${value}</option>`);
+  if (value && !GRADES.includes(value)) opts.push(`<option value="${echapper(value)}" selected>${echapper(value)}</option>`);
   return opts.join('');
 }
 function schoolOptions(value) {
   const opts = ['<option value="">— non précisé —</option>']
     .concat(SCHOOLS.map((s) => `<option value="${s}"${s === value ? ' selected' : ''}>${s}</option>`));
   // Conserve une valeur personnalisée éventuelle (ex. import).
-  if (value && !SCHOOLS.includes(value)) opts.push(`<option value="${value}" selected>${value}</option>`);
+  if (value && !SCHOOLS.includes(value)) opts.push(`<option value="${echapper(value)}" selected>${echapper(value)}</option>`);
   return opts.join('');
 }
 // Âge (en années) à une date donnée, depuis une date de naissance "AAAA-MM-JJ".
@@ -329,18 +329,31 @@ async function backupJSON() {
  * restent en place et prennent le relais si le téléchargement échoue —
  * typiquement hors ligne : le comportement est alors exactement celui d'avant.
  * ================================================================ */
+/* Versions FIGÉES et empreintes d'intégrité (SRI).
+ * - Figées : « chart.js@4 » chargeait n'importe quelle future 4.x sans contrôle.
+ * - Empreinte : si le fichier servi par le CDN diffère d'un seul octet (CDN
+ *   compromis, paquet npm piraté), le navigateur REFUSE de l'exécuter ; l'appli
+ *   bascule alors sur ses replis (« Graphique indisponible », impression).
+ * Pour monter de version : changer l'URL ET recalculer l'empreinte, par ex.
+ *   curl -sL <url> | openssl dgst -sha384 -binary | openssl base64 -A
+ * jsPDF 2.5.1 → 4.2.1 : corrige CVE-2025-29907 et CVE-2025-57810 (déni de
+ * service). Les quatre exports PDF ont été vérifiés avec ces versions. */
 const CDN = {
-  chart:     'https://cdn.jsdelivr.net/npm/chart.js@4',
-  jspdf:     'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js',
-  autotable: 'https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.min.js',
+  chart: { url: 'https://cdn.jsdelivr.net/npm/chart.js@4.6.3/dist/chart.umd.min.js',
+    sri: 'sha384-15+MaZPOQzB6LgzespevqKOM2SRE6r5627BhWsFOtm0OQQS0adbw35Gsmt3mxPVE' },
+  jspdf: { url: 'https://cdn.jsdelivr.net/npm/jspdf@4.2.1/dist/jspdf.umd.min.js',
+    sri: 'sha384-qovJwSBbRDPP5cEjCp8S0UP66wrvnjaa60XMOGzTNanrThcrGfXfnZkvgY8N1KT3' },
+  autotable: { url: 'https://cdn.jsdelivr.net/npm/jspdf-autotable@5.0.9/dist/jspdf.plugin.autotable.min.js',
+    sri: 'sha384-A77YsHWitrPuAj8E0AuB033EXzymUxIajnWKPzrrzqFoYYSCEpFennDUjMG2R1L3' },
 };
 // On mémorise la PROMESSE : deux clics rapprochés ne téléchargent qu'une fois.
 const SCRIPTS = new Map();
-function chargerScript(url) {
+function chargerScript({ url, sri }) {
   if (SCRIPTS.has(url)) return SCRIPTS.get(url);
   const p = new Promise((resolve, reject) => {
     const el = document.createElement('script');
     el.src = url; el.async = true;
+    el.integrity = sri; el.crossOrigin = 'anonymous';
     el.onload = () => resolve();
     el.onerror = () => reject(new Error('Téléchargement impossible : ' + url));
     document.head.appendChild(el);
@@ -524,6 +537,17 @@ async function boot() {
 }
 
 async function afterLogin() {
+  /* Compte archivé, ou créé hors de l'application et pas encore activé par
+   * l'administration : pas d'accès. Les règles Firestore refusent de toute
+   * façon toute lecture à un compte inactif ; on le dit clairement au lieu
+   * d'afficher des onglets vides ou des erreurs de permission. */
+  if (ME.active !== true) {
+    try { await STORE.signOut(); } catch {}
+    ME = null;
+    try { sessionStorage.setItem('compteInactif', '1'); } catch {}
+    renderLogin();
+    return;
+  }
   if (ME.role === 'employee') SEL_EMP = ME.id;
   else {
     const profs = await STORE.listProfiles();
@@ -580,6 +604,11 @@ function renderLogin() {
     if (sessionStorage.getItem('autoLogout')) {
       sessionStorage.removeItem('autoLogout');
       loginMsg('Vous avez été déconnecté après 15 minutes d\'inactivité. Reconnectez-vous.', 'ok');
+    }
+    if (sessionStorage.getItem('compteInactif')) {
+      sessionStorage.removeItem('compteInactif');
+      loginMsg("Ce compte n'est pas actif (archivé, ou en attente de validation). "
+        + `Contactez l'administration : ${ADMINS_CONTACT}.`);
     }
   } catch {}
   const go = async () => {
@@ -1069,7 +1098,7 @@ function wireTemplateCard(empId, month) {
       }
     }
     try { await STORE.setTemplate(empId, slots); PREFILLED_SHEETS.clear(); toast('Horaire type enregistré'); render(); }
-    catch (e) { document.getElementById('tplMsg').innerHTML = `<div class="msg error">${e.message}</div>`; }
+    catch (e) { document.getElementById('tplMsg').innerHTML = `<div class="msg error">${echapper(e.message)}</div>`; }
   };
 
   const apply = document.getElementById('tplApply');
@@ -1239,7 +1268,7 @@ async function viewChildren() {
     const cls = etat ? etat.cls : (expected ? 'pres-exp' : 'pres-v');
     const sym = etat ? etat.sym : '';
     const lbl = `${kidLabel(k)} le ${day.d}/${pad(CUR.m)} : ${etat ? etat.mot : 'non défini'}`;
-    return `<td class="daycell${day.weekend ? ' weekend' : ''}"><button type="button" class="presbtn ${cls}" data-kid="${k.id}" data-date="${day.date}" title="Cliquer : présent → absence justifiée → absence injustifiée → non défini" aria-label="${echapper(lbl)}">${sym}</button></td>`;
+    return `<td class="daycell${day.weekend ? ' weekend' : ''}"><button type="button" class="presbtn ${cls}" data-kid="${echapper(k.id)}" data-date="${day.date}" title="Cliquer : présent → absence justifiée → absence injustifiée → non défini" aria-label="${echapper(lbl)}">${sym}</button></td>`;
   };
   const kidRows = kids.length ? kids.map((k) => {
     const cells = days.map((day) => cellHtml(k, day)).join('');
@@ -1259,13 +1288,13 @@ async function viewChildren() {
             ${lignes}${habituels}
           </div>
           ${ME.role === 'admin' ? `<div class="kidacts">
-            <button class="iconbtn edit" data-editkid="${k.id}" aria-label="Modifier ${esc}" title="Modifier (nom, école, année, naissance, jours)">✏️</button>
-            <button class="iconbtn del" data-arch="${k.id}" aria-label="Retirer ${esc} de la liste" title="Retirer de la liste">🗑️</button>
+            <button class="iconbtn edit" data-editkid="${echapper(k.id)}" aria-label="Modifier ${esc}" title="Modifier (nom, école, année, naissance, jours)">✏️</button>
+            <button class="iconbtn del" data-arch="${echapper(k.id)}" aria-label="Retirer ${esc} de la liste" title="Retirer de la liste">🗑️</button>
           </div>` : ''}
         </div>
       </th>
       ${cells}
-      <td class="kidtot"><strong id="kidtot_${k.id}">${kidPresentCount(k)}</strong></td>
+      <td class="kidtot"><strong id="kidtot_${echapper(k.id)}">${kidPresentCount(k)}</strong></td>
     </tr>`;
   }).join('') : `<tr><td colspan="${dim + 2}" class="muted" style="padding:16px">Aucun enfant. Cliquez sur « + Ajouter un enfant ».</td></tr>`;
 
@@ -1357,8 +1386,8 @@ async function viewChildren() {
         ${archives.map((k) => `<div class="row" style="align-items:center; gap:10px; margin-top:6px">
           <span class="avatar" style="background:${avatarColor(kidLabel(k))}" aria-hidden="true">${echapper(initials(k))}</span>
           <span style="flex:1">${echapper(kidLabel(k))}${k.school ? ` <span class="muted small">— ${echapper(k.school)}</span>` : ''}</span>
-          <button class="small green" data-reactkid="${k.id}">Réactiver</button>
-          <button class="rowbtn danger" data-delkid="${k.id}" title="Effacer définitivement ${echapper(kidLabel(k))} et toutes ses présences" aria-label="Effacer définitivement ${echapper(kidLabel(k))}">🗑️</button>
+          <button class="small green" data-reactkid="${echapper(k.id)}">Réactiver</button>
+          <button class="rowbtn danger" data-delkid="${echapper(k.id)}" title="Effacer définitivement ${echapper(kidLabel(k))} et toutes ses présences" aria-label="Effacer définitivement ${echapper(kidLabel(k))}">🗑️</button>
         </div>`).join('')}
       </div>` : ''}
       <p class="muted small">« Prés. » = jours de présence de l'enfant ce mois-ci.${
@@ -1392,7 +1421,7 @@ async function viewChildren() {
           document.getElementById('kSchool').value, document.getElementById('kBirth').value, readDays(),
           document.getElementById('kGrade').value);
         PREFILLED_KIDS.clear(); toast('Enfant ajouté'); render();
-      } catch (e) { msg.innerHTML = `<div class="msg error">${e.message}</div>`; }
+      } catch (e) { msg.innerHTML = `<div class="msg error">${echapper(e.message)}</div>`; }
     };
     // Modifier un enfant : ouvre le formulaire pré-rempli (nom, école, naissance, jours).
     const editCard = document.getElementById('editKidCard');
@@ -1429,7 +1458,7 @@ async function viewChildren() {
         if (avant !== info.days.slice().sort().join(',')) await STORE.clearKidPrefill(id);
         PREFILLED_KIDS.clear(); toast('Fiche enfant modifiée'); render();
       }
-      catch (e) { document.getElementById('eMsg').innerHTML = `<div class="msg error">${e.message}</div>`; }
+      catch (e) { document.getElementById('eMsg').innerHTML = `<div class="msg error">${echapper(e.message)}</div>`; }
     };
     // Retirer un enfant (archivage : données conservées).
     app.querySelectorAll('[data-arch]').forEach((b) => b.onclick = async () => {
@@ -1483,14 +1512,14 @@ async function viewChildren() {
       : '<span class="muted">Aucune absence ce mois-ci.</span>';
     fiche.innerHTML = `
       <div class="row-between">
-        <h3 style="margin:0">📄 ${kidLabel(k)} — ${monthName(CUR.y, CUR.m)}</h3>
+        <h3 style="margin:0">📄 ${echapper(kidLabel(k))} — ${monthName(CUR.y, CUR.m)}</h3>
         <div style="display:flex; gap:8px">
           <button class="small" id="fichePdf">🖨️ Export PDF</button>
           <button class="small gray" id="ficheClose">Fermer</button>
         </div>
       </div>
       <p class="muted small" style="margin:4px 0 12px">
-        ${[k.grade, k.school].filter(Boolean).join(' · ')}${(k.days || []).length
+        ${echapper([k.grade, k.school].filter(Boolean).join(' · '))}${(k.days || []).length
           ? ` · jours habituels : ${(k.days || []).slice().sort().map((w) => DOW[w]).join(' ')}` : ''}</p>
       <div class="stat-grid">
         <div class="stat"><div class="num pos">${c.present}</div><div class="lbl">Présences</div></div>
@@ -1549,7 +1578,7 @@ async function viewChildren() {
     const etat = PRES_ETATS[next];
     el.textContent = etat ? etat.sym : '';
     el.classList.add(etat ? etat.cls : (expected ? 'pres-exp' : 'pres-v'));
-    el.setAttribute('aria-label', echapper(`${kidLabel(kk || {})} le ${Number(date.slice(8))}/${pad(CUR.m)} : ${etat ? etat.mot : 'non défini'}`));
+    el.setAttribute('aria-label', `${kidLabel(kk || {})} le ${Number(date.slice(8))}/${pad(CUR.m)} : ${etat ? etat.mot : 'non défini'}`);
     // Totaux en place.
     const kt = document.getElementById('kidtot_' + kid);
     if (kt) kt.textContent = days.reduce((n, d) => n + compte(kid, d.date), 0);
@@ -1793,7 +1822,7 @@ async function exportFichePDF(k, c, absences) {
   bloc(["Fiche de l'enfant", ''], infos);
   bloc(['Bilan du mois', 'Nombre'], bilan);
   bloc(['Détail des absences', 'Motif'], detail);
-  doc.save(`fiche_${(kidLabel(k) || 'enfant').replace(/[^\w-]+/g, '-')}_${CUR.y}-${pad(CUR.m)}.pdf`);
+  doc.save(`fiche_${nomFichier(kidLabel(k) || 'enfant')}_${CUR.y}-${pad(CUR.m)}.pdf`);
 }
 
 /* ---------------- Export PDF des statistiques de l'année scolaire ----------------
@@ -1819,7 +1848,7 @@ async function exportStatsPDF(stats, chartMonthly) {
     const tableau = (entetes, lignes) =>
       `<table border=1 cellpadding=5 style="border-collapse:collapse">
         <tr>${entetes.map((h) => `<th>${h}</th>`).join('')}</tr>
-        ${lignes.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}
+        ${lignes.map((r) => `<tr>${r.map((c) => `<td>${echapper(c)}</td>`).join('')}</tr>`).join('')}
       </table>`;
     w.document.write(`<img src="assets/logo.svg" style="height:60px">
       <h2>${titre} — ${sousTitre}</h2>
@@ -2143,7 +2172,7 @@ async function viewEmployees() {
       }
       await STORE.addProfile({ full_name, email, password, role: 'employee' }); // rôle toujours employée
       toast('Employée ajoutée'); render();
-    } catch (e) { msg.innerHTML = `<div class="msg error">${e.message}</div>`; }
+    } catch (e) { msg.innerHTML = `<div class="msg error">${echapper(e.message)}</div>`; }
   };
   app.querySelectorAll('[data-name]').forEach((b) => b.onclick = async () => {
     const p = profs.find((x) => x.id === b.dataset.name) || {};
@@ -2336,6 +2365,11 @@ const pourPdf = (v) => String(v == null ? '' : v)
   .replace(/\u00A0/g, ' ');
 // Normalise chaque cellule d'un tableau autoTable.
 const lignesPdf = (lignes) => lignes.map((r) => r.map(pourPdf));
+/* Nom de fichier sûr. Avec un accent (« Employée », « Stéphanie »), Chrome
+ * ignorait le nom proposé par jsPDF et enregistrait « download », SANS
+ * l'extension .pdf : le fichier ne s'ouvrait plus d'un double-clic. */
+const nomFichier = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/[^\w-]+/g, '_').replace(/^_+|_+$/g, '') || 'document';
 
 async function pdfHeader(doc, title, subtitle) {
   const logo = await logoDataURL();
@@ -2362,7 +2396,7 @@ async function exportRecapPDF(data) {
     if (!w) { toast("Impression bloquée par le navigateur. Autorisez les fenêtres surgissantes pour ce site.", 'error'); return; }
     w.document.write(`<img src="assets/logo.svg" style="height:60px"><h2>${title} — ${sub}</h2>
       <table border=1 cellpadding=5 style="border-collapse:collapse"><tr><th>Employée</th><th>Prévu</th><th>Presté</th><th>Écart</th><th>Reporté</th><th>Cumulé</th><th>Statut</th></tr>
-      ${body.map((r) => '<tr>' + r.map((c) => `<td>${c}</td>`).join('') + '</tr>').join('')}</table>
+      ${body.map((r) => '<tr>' + r.map((c) => `<td>${echapper(c)}</td>`).join('') + '</tr>').join('')}</table>
       <button onclick="print()">Imprimer</button>`);
     w.document.close(); return;
   }
@@ -2400,9 +2434,9 @@ async function exportSheetPDF(empId) {
   if (!(await assurerPdf())) { // repli impression
     const w = window.open('', '_blank');
     if (!w) { toast("Impression bloquée par le navigateur. Autorisez les fenêtres surgissantes pour ce site.", 'error'); return; }
-    w.document.write(`<img src="assets/logo.svg" style="height:60px"><h2>Prestations — ${prof.full_name} — ${monthName(CUR.y, CUR.m)}</h2>
+    w.document.write(`<img src="assets/logo.svg" style="height:60px"><h2>Prestations — ${echapper(prof.full_name)} — ${monthName(CUR.y, CUR.m)}</h2>
       <table border=1 cellpadding=5 style="border-collapse:collapse"><tr><th>Date</th><th>Prévu début</th><th>Prévu fin</th><th>Réel début</th><th>Réel fin</th><th>Midi</th><th>Presté</th><th>Écart</th><th>Justif.</th></tr>
-      ${body.map((r) => '<tr>' + r.map((c) => `<td>${c}</td>`).join('') + '</tr>').join('')}</table>
+      ${body.map((r) => '<tr>' + r.map((c) => `<td>${echapper(c)}</td>`).join('') + '</tr>').join('')}</table>
       <p><b>Total presté:</b> ${fmtHM(sum.worked)} — <b>Solde cumulé:</b> ${fmtHM(sum.closing)}</p>
       <button onclick="print()">Imprimer</button>`);
     w.document.close(); return;
@@ -2420,7 +2454,7 @@ async function exportSheetPDF(empId) {
   doc.text(`Total prévu : ${fmtHM(sum.planned)}      Total presté : ${fmtHM(sum.worked)}`, 14, y);
   doc.text(`Écart du mois : ${fmtHM(sum.delta)}      Solde reporté : ${fmtHM(sum.carryIn)}      Solde cumulé : ${fmtHM(sum.closing)}`, 14, y + 7);
   doc.text('Signature employée : ______________        Signature responsable : ______________', 14, y + 24);
-  doc.save(`prestations_${prof.full_name.replace(/\s/g, '_')}_${CUR.y}-${pad(CUR.m)}.pdf`);
+  doc.save(`prestations_${nomFichier(prof.full_name)}_${CUR.y}-${pad(CUR.m)}.pdf`);
 }
 
 /* ---------------- Déconnexion ---------------- */

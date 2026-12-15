@@ -1,4 +1,4 @@
-name: CI (tests end-to-end)
+name: CI (tests end-to-end + règles de sécurité)
 
 on:
   push:
@@ -16,7 +16,8 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # Node 20 n'est plus maintenu depuis avril 2026.
+          node-version: 22
 
       # python3 (serveur statique du webServer Playwright) est préinstallé sur ubuntu-latest.
       - name: Installer les dépendances
@@ -35,3 +36,28 @@ jobs:
           name: playwright-report
           path: tests/playwright-report/
           retention-days: 7
+
+  # Règles Firestore : chaque scénario (attaque ou usage normal) doit recevoir la
+  # réponse attendue. Tourne dans l'émulateur local, sans toucher au vrai projet.
+  regles-firestore:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: firebase/tests
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Installer les dépendances
+        run: npm install
+
+      - name: Tester les règles dans l'émulateur
+        run: npm test
